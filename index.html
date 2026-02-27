@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wetter – Aktuell + 7 Tage</title>
+
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#2563eb">
+
+  <style>
+    body{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:0;padding:1.25rem;background:#f4f4f4}
+    .container{max-width:900px;margin:0 auto;background:#fff;padding:1.25rem;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.08)}
+    h1{margin:0 0 .5rem 0;font-size:1.35rem}
+    .muted{color:#666}
+    .box{background:#f0f5ff;border-radius:10px;padding:1rem;margin:1rem 0}
+    .row{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}
+    button{border:1px solid #cfcfcf;background:#fff;padding:.55rem .75rem;border-radius:8px;cursor:pointer}
+    button:hover{background:#fafafa}
+    .error{color:#b00020}
+    table{width:100%;border-collapse:collapse;margin-top:.75rem}
+    th,td{border-bottom:1px solid #eee;padding:.55rem .4rem;text-align:left;vertical-align:top}
+    th{font-size:.9rem;color:#444}
+    td{font-size:.95rem}
+    .pill{display:inline-block;padding:.15rem .45rem;border-radius:999px;background:#eef2ff;font-size:.85rem}
+    .small{font-size:.85rem}
+    .ok{color:#0f766e}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Wetter: Aktuell + 7‑Tage‑Vorhersage</h1>
+    <div class="muted small">
+      Standortbasiert, ohne API‑Key (Open‑Meteo). Offline zeigt es den zuletzt gespeicherten Forecast.
+    </div>
+
+    <div class="box">
+      <div class="row">
+        <button id="btn-locate">Standort verwenden</button>
+        <button id="btn-reload" disabled>Wetter aktualisieren</button>
+        <span class="muted small" id="status"></span>
+      </div>
+      <div class="small muted" id="coords"></div>
+      <div class="error small" id="err" style="display:none;"></div>
+      <div class="small muted" id="offlinehint" style="display:none;">
+        Offline-Modus aktiv: Es wird der zuletzt gespeicherte Forecast angezeigt.
+      </div>
+    </div>
+
+    <div class="box" id="currentBox" style="display:none;">
+      <div class="row">
+        <div><span class="pill">Aktuell</span> <strong id="placeLabel">Standort</strong></div>
+        <div class="muted small" id="asOf"></div>
+      </div>
+      <div class="row" style="margin-top:.5rem;">
+        <div><strong id="tempNow">–</strong> °C</div>
+        <div>Wetter: <strong id="descNow">–</strong></div>
+        <div>Wind: <strong id="windNow">–</strong> km/h</div>
+        <div>Niederschlag: <strong id="precNow">–</strong> mm</div>
+        <div>Wolken: <strong id="cloudNow">–</strong> %</div>
+      </div>
+    </div>
+
+    <div id="forecastBox" style="display:none;">
+      <h2 style="font-size:1.1rem;margin:1rem 0 .25rem 0;">7 Tage</h2>
+      <div class="muted small">Sonne = sunshine_duration (Stunden), Wolken = Tagesmittel aus stündlicher Bewölkung.</div>
+
+      <table id="forecastTable">
+        <thead>
+          <tr>
+            <th>Tag</th>
+            <th>Wetter</th>
+            <th>Temp</th>
+            <th>Sonne</th>
+            <th>Wolken</th>
+            <th>Niederschlag</th>
+            <th>Wind</th>
+            <th>Sonnenauf/-unter</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+
+      <div class="small muted" id="cacheStamp" style="margin-top:.5rem;"></div>
+    </div>
+  </div>
+
+<script>
+  const LS_KEY = "weather_last_forecast_v1";
+
+  function buildUrl(lat, lon) {
+    const daily = [
+      "weather_code",
+      "temperature_2m_max",
+      "temperature_2m_min",
+      "precipitation_sum",
+      "precipitation_probability_max",
+      "wind_speed_10m_max",
+      "sunrise",
+      "sunset",
+      "sunshine_duration"
+    ].join(",");
+
+    const hourly = ["cloud_cover"].join(",");
+
+    const current = [
+      "temperature_2m",
+      "precipitation",
+      "weather_code",
+      "wind_speed_10m"
+    ].join(",");
+
+    return "https://api.open-meteo.com/v1/forecast"
+      + "?latitude=" + encodeURIComponent(lat)
+      + "&longitude=" + encodeURIComponent(lon)
+      + "&current=" + encodeURIComponent(current)
+      + "&hourly=" + encodeURIComponent(hourly)
+      + "&daily=" + encodeURIComponent(daily)
+      + "&timezone=auto"
+      + "&forecast_days=7";
+  }
+
+  function wmoDesc(code) {
+    const map = new Map([
+      [0, "Klar"], [1, "Überwiegend klar"], [2, "Teilweise bewölkt"], [3, "Bedeckt"],
+      [45, "Nebel"], [48, "Nebel (Reif)"],
+      [51, "Niesel (leicht)"], [53, "Niesel (mäßig)"], [55, "Niesel (stark)"],
+      [61, "Regen (leicht)"], [63, "Regen (mäßig)"], [65, "Regen (stark)"],
+      [66, "Eisregen (leicht)"], [67, "Eisregen (stark)"],
+      [71, "Schnee (leicht)"], [73, "Schnee (mäßig)"], [75, "Schnee (stark)"],
+      [80, "Schauer (leicht)"], [81, "Schauer (mäßig)"], [82, "Schauer (stark)"],
+      [95, "Gewitter"], [96, "Gewitter (Hagel)"], [99, "Gewitter (starker Hagel)"]
+    ]);
+    return map.get(code) ?? ("Code " + code);
+  }
+
+  function fmtDate(isoDate) {
+    const d = new Date(isoDate + "T00:00:00");
+    return d.toLocaleDateString(undefined, { weekday:"short", day:"2-digit", month:"2-digit" });
+  }
+  function fmtTime(isoDateTime) {
+    const d = new Date(isoDateTime);
+    return d.toLocaleTimeString(undefined, { hour:"2-digit", minute:"2-digit" });
+  }
+  function secToH(sec) {
+    if (!Number.isFinite(sec)) return "–";
+    return (sec / 3600).toFixed(1) + " h";
+  }
+  function mean(arr) {
+    const nums = arr.filter(v => Number.isFinite(v));
+    if (!nums.length) return null;
+    return nums.reduce((a,b)=>a+b,0) / nums.length;
+  }
+
+  const btnLocate = document.getElementById("btn-locate");
+  const btnReload = document.getElementById("btn-reload");
+  const statusEl = document.getElementById("status");
+  const coordsEl = document.getElementById("coords");
+  const errEl = document.getElementById("err");
+  const offlineHint = document.getElementById("offlinehint");
+
+  const currentBox = document.getElementById("currentBox");
+  const forecastBox = document.getElementById("forecastBox");
+
+  const placeLabel = document.getElementById("placeLabel");
+  const asOf = document.getElementById("asOf");
+  const tempNow = document.getElementById("tempNow");
+  const descNow = document.getElementById("descNow");
+  const windNow = document.getElementById("windNow");
+  const precNow = document.getElementById("precNow");
+  const cloudNow = document.getElementById("cloudNow");
+
+  const cacheStamp = document.getElementById("cacheStamp");
+  const tbody = document.querySelector("#forecastTable tbody");
+
+  let lastLat = null, lastLon = null;
+
+  function setError(msg) {
+    errEl.style.display = "block";
+    errEl.textContent = msg;
+  }
+  function clearError() {
+    errEl.style.display = "none";
+    errEl.textContent = "";
+  }
+  function setStatus(msg) { statusEl.textContent = msg; }
+
+  function saveLast(data, meta) {
+    try {
+      localStorage.setItem(LS_KEY, JSON.stringify({ data, meta, savedAt: new Date().toISOString() }));
+    } catch (_) {}
+  }
+  function loadLast() {
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) { return null; }
+  }
+
+  function render(data, meta, fromCache=false) {
+    offlineHint.style.display = fromCache ? "block" : "none";
+
+    // Current
+    const cur = data.current;
+    if (!cur) throw new Error("Keine current-Daten.");
+
+    let cloud = null;
+    if (data.hourly?.time && data.hourly?.cloud_cover) {
+      const idx = data.hourly.time.indexOf(cur.time);
+      if (idx >= 0) cloud = data.hourly.cloud_cover[idx];
+    }
+
+    placeLabel.textContent = "Dein Standort";
+    asOf.textContent = "Stand: " + new Date(cur.time).toLocaleString() + (fromCache ? " (Cache)" : "");
+    tempNow.textContent = (Number.isFinite(cur.temperature_2m) ? cur.temperature_2m.toFixed(1) : "–");
+    descNow.textContent = wmoDesc(cur.weather_code);
+    windNow.textContent = (Number.isFinite(cur.wind_speed_10m) ? cur.wind_speed_10m.toFixed(0) : "–");
+    precNow.textContent = (Number.isFinite(cur.precipitation) ? cur.precipitation.toFixed(1) : "–");
+    cloudNow.textContent = (cloud == null ? "–" : (Number.isFinite(cloud) ? cloud.toFixed(0) : "–"));
+
+    currentBox.style.display = "";
+
+    // Daily
+    const daily = data.daily;
+    if (!daily?.time?.length) throw new Error("Keine daily-Daten.");
+
+    const cloudByDay = {};
+    if (data.hourly?.time && data.hourly?.cloud_cover) {
+      for (let i=0; i<data.hourly.time.length; i++) {
+        const t = data.hourly.time[i];
+        const day = t.slice(0,10);
+        if (!cloudByDay[day]) cloudByDay[day] = [];
+        cloudByDay[day].push(data.hourly.cloud_cover[i]);
+      }
+    }
+
+    tbody.innerHTML = "";
+    for (let i=0; i<daily.time.length; i++) {
+      const day = daily.time[i];
+
+      const code = daily.weather_code?.[i];
+      const tmax = daily.temperature_2m_max?.[i];
+      const tmin = daily.temperature_2m_min?.[i];
+      const psum = daily.precipitation_sum?.[i];
+      const pprob = daily.precipitation_probability_max?.[i];
+      const windMax = daily.wind_speed_10m_max?.[i];
+      const sr = daily.sunrise?.[i];
+      const ss = daily.sunset?.[i];
+      const sunSec = daily.sunshine_duration?.[i];
+      const cloudMean = mean(cloudByDay[day] ?? []);
+
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td><strong>${fmtDate(day)}</strong><div class="muted small">${day}</div></td>
+        <td>${wmoDesc(code)}</td>
+        <td>${Number.isFinite(tmin)?tmin.toFixed(0):"–"}…${Number.isFinite(tmax)?tmax.toFixed(0):"–"} °C</td>
+        <td>${secToH(sunSec)}</td>
+        <td>${cloudMean==null?"–":cloudMean.toFixed(0)+" %"}</td>
+        <td>${Number.isFinite(psum)?psum.toFixed(1):"–"} mm<br><span class="muted small">Pmax ${Number.isFinite(pprob)?pprob.toFixed(0):"–"}%</span></td>
+        <td>${Number.isFinite(windMax)?windMax.toFixed(0):"–"} km/h</td>
+        <td>${sr?fmtTime(sr):"–"} / ${ss?fmtTime(ss):"–"}</td>
+      `;
+      tbody.appendChild(tr);
+    }
+
+    forecastBox.style.display = "";
+    const stampParts = [];
+    if (meta?.coords) stampParts.push(`Koordinaten: ${meta.coords}`);
+    if (meta?.fetchedAt) stampParts.push(`geladen: ${new Date(meta.fetchedAt).toLocaleString()}`);
+    cacheStamp.textContent = stampParts.length ? ("Daten: " + stampParts.join(" • ")) : "";
+  }
+
+  async function loadWeather(lat, lon) {
+    clearError();
+    setStatus("Lade Wetter …");
+    btnReload.disabled = true;
+
+    const url = buildUrl(lat, lon);
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+
+    const meta = {
+      coords: lat.toFixed(5) + ", " + lon.toFixed(5),
+      fetchedAt: new Date().toISOString()
+    };
+
+    saveLast(data, meta);
+    render(data, meta, false);
+
+    setStatus("Fertig.");
+    btnReload.disabled = false;
+  }
+
+  function locateAndLoad() {
+    clearError();
+    setStatus("Warte auf Standortfreigabe …");
+
+    if (!navigator.geolocation) {
+      setError("Geolocation wird von deinem Browser nicht unterstützt.");
+      setStatus("");
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(async (pos) => {
+      lastLat = pos.coords.latitude;
+      lastLon = pos.coords.longitude;
+
+      coordsEl.textContent = `Koordinaten: ${lastLat.toFixed(5)}, ${lastLon.toFixed(5)} (±${Math.round(pos.coords.accuracy)} m)`;
+      btnReload.disabled = false;
+
+      try {
+        await loadWeather(lastLat, lastLon);
+      } catch (e) {
+        const last = loadLast();
+        if (last?.data) {
+          render(last.data, last.meta, true);
+          setError("Online-Update fehlgeschlagen: " + e.message + " – zeige Cache.");
+        } else {
+          setError("Fehler beim Laden: " + e.message);
+        }
+        setStatus("");
+        btnReload.disabled = false;
+      }
+    }, (err) => {
+      const last = loadLast();
+      if (last?.data) {
+        render(last.data, last.meta, true);
+        setError("Standort/Update fehlgeschlagen: " + err.message + " – zeige Cache.");
+      } else {
+        setError("Standort konnte nicht ermittelt werden: " + err.message);
+      }
+      setStatus("");
+    }, { enableHighAccuracy:false, timeout:12000, maximumAge:10*60*1000 });
+  }
+
+  btnLocate.addEventListener("click", locateAndLoad);
+  btnReload.addEventListener("click", () => {
+    if (lastLat == null || lastLon == null) return locateAndLoad();
+    loadWeather(lastLat, lastLon).catch(e => setError("Fehler beim Laden: " + e.message));
+  });
+
+  // Auto: beim Start sofort Standort/Wetter anfragen
+  locateAndLoad();
+
+  // Service Worker registrieren (für Offline)
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js"));
+  }
+</script>
+</body>
+</html>
